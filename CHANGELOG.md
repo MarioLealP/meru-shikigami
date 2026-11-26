@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+- `/builds/<app>/waiting` asks Gitea for `queued` jobs. Gitea's API `waiting` means blocked behind another job
+  (`needs`), so a job ready for a runner counted as 0 and an app on one-job runners never got one (echo trial
+  2026-11-26: `checks` ran, `build` sat waiting).
+
 ### Changed
 - The plan diff reads what exists from Gitea and Argo CD, not Thoth (rework 6 prep): an app exists when its repo
   exists or its `app-<name>` Application does (`get` per name - the rbac allows no list), and its status comes from

@@ -377,10 +377,14 @@ async def become_reader(http: httpx2.AsyncClient, gitea_url: str, token: str, or
 
 
 async def waiting_jobs(http: httpx2.AsyncClient, gitea_url: str, token: str, org: str, repo: str) -> int:
-    """How many of the repo's Actions jobs wait for a runner - what an app's one-job build runners scale on."""
+    """How many of the repo's Actions jobs wait for a runner - what an app's one-job build runners scale on.
+
+    Gitea's API uses GitHub's words: `queued` = waiting for a runner. Its `waiting` means blocked behind another job
+    (`needs`), so asking for it counted the wrong jobs and a runnable job never started a runner.
+    """
     response = await http.get(
         f"{gitea_url}/api/v1/repos/{org}/{repo}/actions/jobs",
-        params={"status": "waiting", "limit": 1},
+        params={"status": "queued", "limit": 1},
         headers={"Authorization": f"token {token}"},
     )
     response.raise_for_status()

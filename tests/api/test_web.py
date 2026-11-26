@@ -82,7 +82,7 @@ def test_waiting_builds_counts_the_apps_waiting_jobs(monkeypatch: pytest.MonkeyP
     assert r.status_code == 200
     assert r.json() == {"waiting": 3}
     assert seen[0].url.path == "/api/v1/repos/Meru/echo/actions/jobs"
-    assert seen[0].url.params["status"] == "waiting"
+    assert seen[0].url.params["status"] == "queued"
     assert seen[0].headers["Authorization"] == "token tok"
 
 
