@@ -109,11 +109,6 @@ def onboard_activities(log: list[str], deploy: str, first_build: str | None):
         log.append(f"ensure_build_keys {app}")
         return "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIabcdefghijkl\n-----END PUBLIC KEY-----\n"
 
-    @activity.defn(name="ensure_zot_login")
-    async def ensure_zot_login(app: str) -> bool:
-        log.append(f"ensure_zot_login {app}")
-        return False
-
     @activity.defn(name="ensure_runner_registration")
     async def ensure_runner_registration(app: str) -> bool:
         log.append(f"ensure_runner_registration {app}")
@@ -126,7 +121,6 @@ def onboard_activities(log: list[str], deploy: str, first_build: str | None):
         first_build_step,
         lock_out,
         ensure_build_keys,
-        ensure_zot_login,
         ensure_runner_registration,
     ]
 
@@ -291,7 +285,6 @@ async def test_build_credentials_follow_the_repo_in_order(env: WorkflowEnvironme
     assert steps == [
         "ensure_repo echo nuwa/python",
         "ensure_build_keys echo",
-        "ensure_zot_login echo",
         "ensure_runner_registration echo",
         "ensure_trust echo",
         "ensure_glitchtip echo",
@@ -458,18 +451,13 @@ async def test_register_runner_makes_only_the_runner_token(env: WorkflowEnvironm
         called.append(f"ensure_build_keys {app}")
         return "key"
 
-    @activity.defn(name="ensure_zot_login")
-    async def ensure_zot_login(app: str) -> bool:
-        called.append(f"ensure_zot_login {app}")
-        return True
-
     queue = f"test-{uuid.uuid4()}"
     async with Worker(
         env.client,
         task_queue=queue,
         workflows=[RegisterRunner],
-        activities=[ensure_runner_registration, ensure_build_keys, ensure_zot_login],
+        activities=[ensure_runner_registration, ensure_build_keys],
     ):
         made = await env.client.execute_workflow(RegisterRunner.run, "meru", id=f"r-{uuid.uuid4()}", task_queue=queue)
     assert made is True
-    assert called == ["ensure_runner_registration meru"]  # no signing key, no Zot login for a check-only repo
+    assert called == ["ensure_runner_registration meru"]  # no signing key for a check-only repo

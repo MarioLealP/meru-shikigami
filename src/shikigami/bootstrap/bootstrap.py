@@ -86,7 +86,6 @@ async def run(app: str, runner_only: bool = False) -> str:
             workflows=[OnboardBuild],
             activities=[
                 activities.ensure_build_keys,
-                activities.ensure_zot_login,
                 activities.ensure_runner_registration,
             ],
         ):

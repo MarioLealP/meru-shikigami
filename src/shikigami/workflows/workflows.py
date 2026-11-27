@@ -193,7 +193,7 @@ class AppWorkflow:
 
 @workflow.defn
 class OnboardBuild:
-    """An app's build credentials: build keys, then its Zot login (it reads the keys' entry), then its runner token.
+    """An app's build credentials: build keys (with their Zot login), then its runner token.
 
     Returns the cosign public key. Each step keeps what exists, so a re-run only fills gaps.
     """
@@ -203,9 +203,6 @@ class OnboardBuild:
         """Make whatever is missing; returns the cosign public key."""
         public_key = await workflow.execute_activity_method(
             BuildActivities.ensure_build_keys, app, start_to_close_timeout=TIMEOUT, retry_policy=RETRY
-        )
-        await workflow.execute_activity_method(
-            BuildActivities.ensure_zot_login, app, start_to_close_timeout=TIMEOUT, retry_policy=RETRY
         )
         await workflow.execute_activity_method(
             BuildActivities.ensure_runner_registration, app, start_to_close_timeout=TIMEOUT, retry_policy=RETRY

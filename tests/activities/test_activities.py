@@ -1071,7 +1071,6 @@ def test_activity_names_are_the_ones_running_workflows_replay_against():
     }
     assert names(BuildActivities) == {
         "ensure_build_keys",
-        "ensure_zot_login",
         "ensure_runner_registration",
         "revoke_zot_login",
     }

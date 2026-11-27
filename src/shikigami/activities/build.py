@@ -1,22 +1,49 @@
-"""An app's build credentials (D32, D66): the activities that write them to OpenBao."""
+"""An app's build credentials (D32, D66): the activities that write them to OpenBao.
+
+The private build key is write-once and Shikigami never reads it back (D89): whoever can read it can sign as the app.
+Its public half lives at its own path, which is all Shikigami reads.
+"""
 
 import secrets
 from collections.abc import Awaitable, Callable
 
+import httpx2
 from pydantic import BaseModel, ConfigDict
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from shikigami.clients.openbao import KV
+from shikigami.clients.openbao import KV, ConflictError
 from shikigami.core import build_creds as creds
+
+HTPASSWD = "meru/zot/eso/zot-htpasswd"
+ZOT_TRIES = 5  # the one htpasswd file is shared by every app: a conflict means another app wrote it, so re-read
+
+
+def build_path(app: str) -> str:
+    """The private entry Sindri's build jobs read. Shikigami creates it, never reads it."""
+    return f"meru/{app}-build/build"
+
+
+def public_path(app: str) -> str:
+    """The public key as `{"public_key": ...}`. Created after the private entry, read by Shikigami."""
+    return f"meru/{app}-build/build-public"
+
+
+def refused(path: str, public: str) -> ApplicationError:
+    """The refusal for a private entry that exists without its public key: left for a human, not overwritten."""
+    return ApplicationError(
+        f"{path} already exists and {public} does not - a human derives the public key (admin step); "
+        "nothing was overwritten",
+        non_retryable=True,
+    )
 
 
 class BuildActivities(BaseModel):
-    """An app's build credentials (D32, D66), each step safe to repeat.
+    """An app's build credentials (D32, D66, D89), each step safe to repeat.
 
-    What exists is kept, what's missing is made, and every write is check-and-set (a conflict fails the attempt and
-    Temporal retries it). Needs write rights in OpenBao - the first run (Shikigami's own) borrows an admin session's
-    token.
+    What exists is kept, what's missing is made. Every OpenBao write is create-only (check-and-set against version 0),
+    so an existing private entry is refused, never overwritten. Shikigami needs create on the build entries and their
+    public keys, read and update on the Zot htpasswd file - and no read of a build entry.
     """
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
@@ -28,51 +55,55 @@ class BuildActivities(BaseModel):
 
     @activity.defn
     async def ensure_build_keys(self, app: str) -> str:
-        """apps/meru/<app>-build/build: the Zot login + cosign key Sindri's build jobs read.
+        """Make the app's build keys and Zot login once; returns the cosign public key.
 
-        Returns the public key (the apps' CI signs with the private half; nothing verifies it since Kyverno went).
+        Order, for a retry: 1) the private entry, create-only; 2) the app's Zot line, with the Zot password that exists
+        only in memory here; 3) the public key, create-only. A private entry that exists without its public key is
+        refused and left for a human - it is not read to fill the gap, and nothing is overwritten.
         """
-        path = f"meru/{app}-build/build"
-        entry = await self.kv.read(path)
-        if entry.data is None:
-            key, password, public = await creds.new_cosign_key(self.cosign)
-            login = creds.zot_config(self.registry, creds.builder(app), secrets.token_urlsafe(32))
-            data = {
-                "zot_config_b64": creds.b64(login),
-                "cosign_key_b64": creds.b64(key),
-                "cosign_password_b64": creds.b64(password),
-            }
-            await self.kv.write(path, data, cas=entry.version)
-            activity.logger.info("made %s", path)
-            return public
-        if any(not entry.data.get(field) for field in creds.BUILD_FIELDS):
-            # half an entry was written by hand; replacing it would break builds that use the other half
-            raise ApplicationError(f"{path} is missing fields - fix it by hand", non_retryable=True)
-        activity.logger.info("%s already there - kept", path)
-        key, password = creds.unb64(entry.data["cosign_key_b64"]), creds.unb64(entry.data["cosign_password_b64"])
-        return await creds.cosign_public_key(self.cosign, key, password)
+        path, public = build_path(app), public_path(app)
+        known = await self.kv.read(public)
+        if known.data and known.data.get("public_key"):
+            activity.logger.info("%s already there - kept", public)
+            return known.data["public_key"]
 
-    @activity.defn
-    async def ensure_zot_login(self, app: str) -> bool:
-        """Put the app's line in Zot's one htpasswd file, matching the login in its build entry.
+        key, password, public_key = await creds.new_cosign_key(self.cosign)
+        login_password = secrets.token_urlsafe(32)
+        data = {
+            "zot_config_b64": creds.b64(creds.zot_config(self.registry, creds.builder(app), login_password)),
+            "cosign_key_b64": creds.b64(key),
+            "cosign_password_b64": creds.b64(password),
+        }
+        try:
+            await self.kv.write(path, data, cas=0)
+        except ConflictError as error:
+            raise refused(path, public) from error
+        except httpx2.HTTPStatusError as error:
+            # an existing path needs `update`, which Shikigami doesn't have: OpenBao answers 403 instead of a conflict
+            if error.response.status_code != 403:
+                raise
+            raise refused(path, public) from error
+        await self._zot_line(creds.builder(app), login_password)
+        await self.kv.write(public, {"public_key": public_key}, cas=0)
+        activity.logger.info("made %s", path)
+        return public_key
 
-        The file is apps/meru/zot/eso/zot-htpasswd. Returns whether it changed.
-        """
-        build = await self.kv.read(f"meru/{app}-build/build")
-        if build.data is None:
-            raise ApplicationError(f"no build entry for {app} yet", non_retryable=True)
-        user, password = creds.zot_login(creds.unb64(build.data["zot_config_b64"]), self.registry)
-        path = "meru/zot/eso/zot-htpasswd"
-        entry = await self.kv.read(path)
-        if entry.data is None or "htpasswd" not in entry.data:
-            raise ApplicationError(f"{path} has no htpasswd field", non_retryable=True)
-        updated = creds.htpasswd_with(entry.data["htpasswd"], user, password)
-        if updated is None:
-            activity.logger.info("%s already in %s - kept", user, path)
-            return False
-        await self.kv.write(path, {**entry.data, "htpasswd": updated}, cas=entry.version)
-        activity.logger.info("%s set in %s", user, path)
-        return True
+    async def _zot_line(self, user: str, password: str) -> None:
+        """Set the app's line in Zot's one htpasswd file, re-reading when another app's write got there first."""
+        for _ in range(ZOT_TRIES):
+            entry = await self.kv.read(HTPASSWD)
+            if entry.data is None or "htpasswd" not in entry.data:
+                raise ApplicationError(f"{HTPASSWD} has no htpasswd field", non_retryable=True)
+            updated = creds.htpasswd_with(entry.data["htpasswd"], user, password)
+            if updated is None:
+                return
+            try:
+                await self.kv.write(HTPASSWD, {**entry.data, "htpasswd": updated}, cas=entry.version)
+            except ConflictError:
+                continue
+            activity.logger.info("%s set in %s", user, HTPASSWD)
+            return
+        raise ConflictError(HTPASSWD)
 
     @activity.defn
     async def ensure_runner_registration(self, app: str) -> bool:
@@ -95,13 +126,12 @@ class BuildActivities(BaseModel):
 
         Its build entry stays until Charon purges it. Returns whether it changed.
         """
-        path = "meru/zot/eso/zot-htpasswd"
-        entry = await self.kv.read(path)
+        entry = await self.kv.read(HTPASSWD)
         if entry.data is None or "htpasswd" not in entry.data:
-            raise ApplicationError(f"{path} has no htpasswd field", non_retryable=True)
+            raise ApplicationError(f"{HTPASSWD} has no htpasswd field", non_retryable=True)
         updated = creds.htpasswd_without(entry.data["htpasswd"], creds.builder(app))
         if updated is None:
             return False
-        await self.kv.write(path, {**entry.data, "htpasswd": updated}, cas=entry.version)
-        activity.logger.info("%s removed from %s", creds.builder(app), path)
+        await self.kv.write(HTPASSWD, {**entry.data, "htpasswd": updated}, cas=entry.version)
+        activity.logger.info("%s removed from %s", creds.builder(app), HTPASSWD)
         return True
