@@ -68,44 +68,22 @@ def test_ping_checks_gitea_signature(monkeypatch: pytest.MonkeyPatch, signature:
     assert len(started) == starts
 
 
-def _job(repo: str, run: int) -> dict[str, object]:
-    return {"id": run, "run_url": f"https://git.clockmost.com/api/v1/repos/Meru/{repo}/actions/runs/{run}"}
-
-
 def test_waiting_builds_counts_the_apps_waiting_jobs(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("SHIKIGAMI_GITEA_TOKEN", "tok")
     seen: list[httpx2.Request] = []
 
     def answer(request: httpx2.Request) -> httpx2.Response:
         seen.append(request)
-        jobs = [_job("echo", 1), _job("echo", 2), _job("thoth", 3), _job("echo", 4)]
-        return httpx2.Response(200, json={"jobs": jobs, "total_count": 4})
+        return httpx2.Response(200, json={"jobs": [{"id": 7}], "total_count": 3})
 
     http = httpx2.AsyncClient(transport=httpx2.MockTransport(answer))
     web = TestClient(make_app(Settings(), cast(Client, None), http))
-    assert web.get("/builds/echo/waiting").json() == {"waiting": 3}
-    assert web.get("/builds/thoth/waiting").json() == {"waiting": 1}
-    assert web.get("/builds/books/waiting").json() == {"waiting": 0}
-    assert len(seen) == 1  # one org-wide read answers every app until it goes stale
-    assert seen[0].url.path == "/api/v1/orgs/Meru/actions/jobs"
+    r = web.get("/builds/echo/waiting")
+    assert r.status_code == 200
+    assert r.json() == {"waiting": 3}
+    assert seen[0].url.path == "/api/v1/repos/Meru/echo/actions/jobs"
     assert seen[0].url.params["status"] == "queued"
     assert seen[0].headers["Authorization"] == "token tok"
-
-
-def test_waiting_builds_reads_every_page(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("SHIKIGAMI_GITEA_TOKEN", "tok")
-    pages: list[str] = []
-
-    def answer(request: httpx2.Request) -> httpx2.Response:
-        page = request.url.params["page"]
-        pages.append(page)
-        jobs = [_job("echo", n) for n in range(50)] if page == "1" else [_job("echo", 99)]
-        return httpx2.Response(200, json={"jobs": jobs, "total_count": 51})
-
-    http = httpx2.AsyncClient(transport=httpx2.MockTransport(answer))
-    web = TestClient(make_app(Settings(), cast(Client, None), http))
-    assert web.get("/builds/echo/waiting").json() == {"waiting": 51}
-    assert pages == ["1", "2"]
 
 
 @pytest.mark.parametrize("name", ["Echo", "-echo", "echo_x", "e" * 50])
