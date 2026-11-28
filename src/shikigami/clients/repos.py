@@ -29,8 +29,12 @@ class _Branch(Incoming):
     commit: _Commit
 
 
+class _Job(Incoming):
+    run_url: str  # <gitea>/api/v1/repos/<org>/<repo>/actions/runs/<n>
+
+
 class _Jobs(Incoming):
-    total_count: int
+    jobs: list[_Job] | None = None
 
 
 class _Runner(Incoming):
@@ -376,16 +380,33 @@ async def become_reader(http: httpx2.AsyncClient, gitea_url: str, token: str, or
     response.raise_for_status()
 
 
-async def waiting_jobs(http: httpx2.AsyncClient, gitea_url: str, token: str, org: str, repo: str) -> int:
-    """How many of the repo's Actions jobs wait for a runner - what an app's one-job build runners scale on.
+async def queued_jobs_by_repo(http: httpx2.AsyncClient, gitea_url: str, token: str, org: str) -> dict[str, int]:
+    """Actions jobs waiting for a runner, counted per repo of the org - what the apps' one-job build runners scale on.
 
-    Gitea's API uses GitHub's words: `queued` = waiting for a runner. Its `waiting` means blocked behind another job
-    (`needs`), so asking for it counted the wrong jobs and a runnable job never started a runner.
+    One org-wide list instead of one call per app: KEDA polls every app's count every 30 s, and Gitea writes the
+    token's last-used time on every API call, so per-app calls piled up writes on its SQLite and it answered
+    "database is locked" (t_59df7409). Gitea's API uses GitHub's words: `queued` = waiting for a runner. Its
+    `waiting` means blocked behind another job (`needs`), so asking for it counted the wrong jobs.
     """
-    response = await http.get(
-        f"{gitea_url}/api/v1/repos/{org}/{repo}/actions/jobs",
-        params={"status": "queued", "limit": 1},
-        headers={"Authorization": f"token {token}"},
-    )
-    response.raise_for_status()
-    return _Jobs.model_validate_json(response.content).total_count
+    counts: dict[str, int] = {}
+    prefix = f"/repos/{org}/"
+    for page in range(1, _MAX_JOB_PAGES + 1):
+        response = await http.get(
+            f"{gitea_url}/api/v1/orgs/{org}/actions/jobs",
+            params={"status": "queued", "limit": _JOB_PAGE, "page": page},
+            headers={"Authorization": f"token {token}"},
+        )
+        response.raise_for_status()
+        jobs = _Jobs.model_validate_json(response.content).jobs or []
+        for job in jobs:
+            _, found, rest = job.run_url.partition(prefix)
+            if found:
+                repo = rest.split("/", 1)[0]
+                counts[repo] = counts.get(repo, 0) + 1
+        if len(jobs) < _JOB_PAGE:
+            break
+    return counts
+
+
+_JOB_PAGE = 50
+_MAX_JOB_PAGES = 20  # 1000 queued jobs is far past anything real; stops a paging bug from looping
