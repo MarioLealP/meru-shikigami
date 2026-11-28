@@ -5,8 +5,8 @@ name: shikigami
 owner: mario
 image:
   repository: zot.clockmost.com/meru/shikigami
-  digest: sha256:e4981c3c270487fe69b183119fc6c13725b05a7573429122d1ce3c963f581a82
-  tag: "e23815b2dee3"
+  digest: sha256:c5db0f1d595243b0bccf25f7db24384978be695c7bdff1fb7ccbe46d92a792be
+  tag: "4f36c48054d4"
 port: 8080
 # Fixed, so Gitea (outside the cluster) can send Meru/requests' webhook to http://10.43.0.60/ping.
 clusterIP: 10.43.0.60
