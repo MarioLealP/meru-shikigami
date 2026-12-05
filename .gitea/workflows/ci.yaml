@@ -48,4 +48,16 @@ jobs:
           git checkout --quiet -B work FETCH_HEAD
 
       - name: build
-        run: scripts/build.sh build --frontend dockerfile.v0 --local context=. --local dockerfile=.
+        run: |
+          # A pull request that only changes deploy/ (values, the marker) can't change the image: no build, and the
+          # required check still goes green. main skips those pushes already (paths-ignore above). Compared with
+          # main's tip, so main having moved on only ever means building when it wasn't needed, never the reverse.
+          if [ "${{ gitea.event_name }}" = pull_request ]; then
+            git fetch --quiet --depth 1 origin "${{ gitea.base_ref }}"
+            # grep without -q reads everything: an early exit would cut git off (SIGPIPE) and, under pipefail, skip.
+            if [ -z "$(git diff --name-only FETCH_HEAD work | grep -v '^deploy/')" ]; then
+              echo "only deploy/ changed - nothing to build"
+              exit 0
+            fi
+          fi
+          scripts/build.sh build --frontend dockerfile.v0 --local context=. --local dockerfile=.
